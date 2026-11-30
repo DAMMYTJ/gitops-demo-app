@@ -47,6 +47,20 @@ jobs:
           ignore-unfixed: true
           exit-code: "1"
 
+      - name: SBOM for api image
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: demo-api:ci
+          format: spdx-json
+          artifact-name: sbom-api.spdx.json
+
+      - name: SBOM for web image
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: demo-web:ci
+          format: spdx-json
+          artifact-name: sbom-web.spdx.json
+
   publish:
     needs: build
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
