@@ -157,8 +157,8 @@ Screenshots are in `docs/evidence/`:
 - The rules are simple text checks. For example the secret check only looks at the names in `ENV`, so a secret baked in some other way would not be caught.
 - I proved the rules fail on my Mac. I have not yet made the CI `policy` job go red on purpose.
 - The SBOMs only exist as run artifacts, and GitHub deletes those after its retention period. They are not attached to the images yet and they are not signed.
-- Only trivy-action is pinned to a SHA. The other actions (checkout, setup-python, docker/*) are still on version tags, and checkout v4 gives a Node 20 deprecation warning. I need to update and pin those.
-- CI also runs when I only change docs or screenshots. I should add `paths-ignore`.
+- Every action in both workflows is now pinned to a commit SHA, with the version in a comment. The pins don't update by themselves, so I have to bump them by hand (Dependabot could do it).
+- CI skips changes that only touch `docs/**` or `*.md` files. A push like that won't build or deploy anything, which is what I want, but it also means those changes never get a CI run at all.
 
 ## Not done yet
 
