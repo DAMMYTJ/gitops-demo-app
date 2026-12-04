@@ -2,3 +2,4 @@ fastapi==0.165.0
 uvicorn==0.55.0
 PyMySQL==1.1.1
 cryptography==50.0.2
+opentelemetry-api==1.45.2
