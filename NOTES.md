@@ -76,6 +76,26 @@ The cause: FastAPI 0.165.0 needs `opentelemetry-api>=1.44.0` with no upper limit
 
 This mattered beyond the tests, because the api Dockerfile installs the same `requirements.txt`. Any image built after the new release came out would have had the same problem. The lesson for me is that pinning only the packages I list is not enough, because the ones installed behind them can change too.
 
+## Phase 5: signing the images with Cosign
+
+After each image is pushed, the `publish` job signs it with Cosign. I used keyless signing, so there is no private key to store. GitHub gives the job a short-lived identity token (OIDC), Sigstore's Fulcio issues a certificate that lasts a few minutes, Cosign signs, and the event is written to the public Rekor log. The key is thrown away after that.
+
+Details I made sure of:
+
+- It signs the image **digest**, not the tag. A tag can be moved to a different image, a digest can't.
+- It signs the multi-arch index, so one signature covers amd64 and arm64.
+- `id-token: write` is only on the `publish` job. `test` and `build` don't have it.
+- The Cosign installer action is pinned to the commit of v4.1.4, and it installs Cosign v3.1.6, the same version I have on my Mac.
+
+### How I checked it
+
+I verified both published images from my Mac. `cosign verify` was told to only accept a signature made by `ci.yml` in my repo, through GitHub's OIDC issuer. Both api and web passed.
+
+Then I tried to make it fail, because a check that never fails doesn't prove much:
+
+- An image I published before signing existed (`sha-499407b`) gives `no signatures found`.
+- The signed api image checked against a made-up repo name fails, and the error shows who really signed it: `https://github.com/DAMMYTJ/gitops-demo-app/.github/workflows/ci.yml@refs/heads/main`.
+
 ## Evidence
 
 Screenshots are in `docs/evidence/`:
@@ -84,6 +104,7 @@ Screenshots are in `docs/evidence/`:
 - `phase-2/`: multi-arch image, tags in GHCR
 - `phase-3/`: web scan before (75 findings) and after (0), api scan after (0), the failed PR checks, and the failing scan log
 - `phase-4/`: the run page with all jobs green and the two SBOM files listed as artifacts
+- `phase-5/`: `cosign verify` passing for api and web, failing for an unsigned image, and failing for the wrong identity
 
 ## Known limits (being honest)
 
@@ -91,13 +112,15 @@ Screenshots are in `docs/evidence/`:
 - `ignore-unfixed` means a vulnerability with no fix yet won't block the build. I'm fine with that for now, but it is a choice.
 - It only scans at build time. A new CVE found next week in an image I already pushed won't be caught until the next run.
 - Only the packages I list (and `opentelemetry-api`) are pinned. The rest of what pip installs can still change between runs. The proper fix is a fully locked requirements file, for example made with `pip-compile`.
+- Nothing checks the signatures yet. The cluster will still run an unsigned image. Making it refuse them is the optional Kyverno `verifyImages` step.
+- My `cosign verify` check allows any branch of `ci.yml` (`@.*`). `publish` only runs on `main`, but a stricter check would ask for `@refs/heads/main`.
+- Images I published before this change (like `sha-499407b`) are not signed.
 - The SBOMs only exist as run artifacts, and GitHub deletes those after its retention period. They are not attached to the images yet and they are not signed.
 - Only trivy-action is pinned to a SHA. The other actions (checkout, setup-python, docker/*) are still on version tags, and checkout v4 gives a Node 20 deprecation warning. I need to update and pin those.
 - CI also runs when I only change docs or screenshots. I should add `paths-ignore`.
 
 ## Not done yet
 
-- Signing images with Cosign (keyless)
 - Policy checks on the Dockerfiles and Helm values with Conftest
 - CI updating the image tag in `gitops-platform` automatically. For this one I want dev to update by itself, and staging and prod to only change through an approved PR.
 - Optional: Kyverno `verifyImages` so the cluster only runs signed images
