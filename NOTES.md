@@ -96,6 +96,21 @@ Then I tried to make it fail, because a check that never fails doesn't prove muc
 - An image I published before signing existed (`sha-499407b`) gives `no signatures found`.
 - The signed api image checked against a made-up repo name fails, and the error shows who really signed it: `https://github.com/DAMMYTJ/gitops-demo-app/.github/workflows/ci.yml@refs/heads/main`.
 
+## Phase 6: policy checks with Conftest
+
+The scan finds problems inside an image. This phase checks how the image is built. The rules are in `policy/dockerfile.rego` (written in Rego) and Conftest checks my Dockerfiles against them. They check four things:
+
+- every `FROM` needs a version tag or a digest, and it can't be `latest`
+- the container must not end up running as root (there has to be a `USER`, and the last one can't be root)
+- `COPY` instead of `ADD`
+- no secret-looking names (`PASSWORD`, `TOKEN`, `SECRET` and so on) in `ENV`
+
+My api and web Dockerfiles pass all of them (12 checks, 12 passed).
+
+To make sure the rules can actually fail, I made `policy/testdata/bad.Dockerfile` on purpose. It uses `FROM python` with no tag, `ADD`, a fake `API_TOKEN` and no `USER`. Conftest reports 4 failures on it, one for each mistake. That file is only a test and it is never built.
+
+In CI there is a new `policy` job that runs Conftest v0.71.1 from its official container, pinned by digest like my other tools. The `build` job now waits for both `test` and `policy`, so a bad Dockerfile stops the pipeline before anything is built.
+
 ## Evidence
 
 Screenshots are in `docs/evidence/`:
@@ -105,6 +120,7 @@ Screenshots are in `docs/evidence/`:
 - `phase-3/`: web scan before (75 findings) and after (0), api scan after (0), the failed PR checks, and the failing scan log
 - `phase-4/`: the run page with all jobs green and the two SBOM files listed as artifacts
 - `phase-5/`: `cosign verify` passing for api and web, failing for an unsigned image, and failing for the wrong identity
+- `phase-6/`: Conftest passing on my real Dockerfiles and failing on the deliberately bad one
 
 ## Known limits (being honest)
 
@@ -115,12 +131,14 @@ Screenshots are in `docs/evidence/`:
 - Nothing checks the signatures yet. The cluster will still run an unsigned image. Making it refuse them is the optional Kyverno `verifyImages` step.
 - My `cosign verify` check allows any branch of `ci.yml` (`@.*`). `publish` only runs on `main`, but a stricter check would ask for `@refs/heads/main`.
 - Images I published before this change (like `sha-499407b`) are not signed.
+- The policy checks only cover Dockerfiles. Rules for the Helm values and Kubernetes manifests belong in `gitops-platform` and are not written yet.
+- The rules are simple text checks. For example the secret check only looks at the names in `ENV`, so a secret baked in some other way would not be caught.
+- I proved the rules fail on my Mac. I have not yet made the CI `policy` job go red on purpose.
 - The SBOMs only exist as run artifacts, and GitHub deletes those after its retention period. They are not attached to the images yet and they are not signed.
 - Only trivy-action is pinned to a SHA. The other actions (checkout, setup-python, docker/*) are still on version tags, and checkout v4 gives a Node 20 deprecation warning. I need to update and pin those.
 - CI also runs when I only change docs or screenshots. I should add `paths-ignore`.
 
 ## Not done yet
 
-- Policy checks on the Dockerfiles and Helm values with Conftest
 - CI updating the image tag in `gitops-platform` automatically. For this one I want dev to update by itself, and staging and prod to only change through an approved PR.
 - Optional: Kyverno `verifyImages` so the cluster only runs signed images

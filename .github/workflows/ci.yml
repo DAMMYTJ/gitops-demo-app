@@ -24,9 +24,20 @@ jobs:
       - run: python -m pytest
         working-directory: api
 
+  policy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Conftest v0.71.1, pinned by digest
+      - name: Check Dockerfiles against policy
+        run: |
+          docker run --rm -v "$PWD:/project" \
+            openpolicyagent/conftest@sha256:0e77cdf7c1fcde035f3c579e4aaa6664ee2a8be5777eaa9af9f520cdd02280c0 \
+            test --parser dockerfile --policy policy api/Dockerfile web/Dockerfile
+
   build:
     runs-on: ubuntu-latest
-    needs: test
+    needs: [test, policy]
     steps:
       - uses: actions/checkout@v4
       - run: docker build -t demo-api:ci api
