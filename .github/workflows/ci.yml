@@ -115,3 +115,62 @@ jobs:
           IMAGE: ghcr.io/dammytj/demo-${{ matrix.name }}
           DIGEST: ${{ steps.build.outputs.digest }}
         run: cosign sign --yes "${IMAGE}@${DIGEST}"
+
+  deploy-dev:
+    needs: publish
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    # Two pushes close together must not write to gitops-platform at the same time
+    concurrency:
+      group: deploy-dev
+      cancel-in-progress: false
+    steps:
+      - id: meta
+        run: echo "tag=sha-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: "v3.1.6"
+
+      # Only images signed by this workflow on main can reach the cluster
+      - name: Check both images are signed by this workflow
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          for image in demo-api demo-web; do
+            cosign verify "ghcr.io/dammytj/${image}:${TAG}" \
+              --certificate-identity "https://github.com/${GITHUB_REPOSITORY}/.github/workflows/ci.yml@refs/heads/main" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com
+          done
+
+      - uses: actions/checkout@v4
+        with:
+          repository: DAMMYTJ/gitops-platform
+          token: ${{ secrets.GITOPS_PAT }}
+
+      - name: Point dev at the new images
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          yq -i '
+            .web.image = "ghcr.io/dammytj/demo-web:" + strenv(TAG) |
+            .api.image = "ghcr.io/dammytj/demo-api:" + strenv(TAG) |
+            .api.version = strenv(TAG)
+          ' apps/demo-app/values-dev.yaml
+          git diff
+
+      - name: Commit and push to gitops-platform
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          if git diff --quiet; then
+            echo "dev already uses ${TAG}, nothing to commit"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "demo-app dev: use images ${TAG} (gitops-demo-app@${GITHUB_SHA})"
+          git pull --rebase
+          git push

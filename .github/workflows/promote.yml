@@ -1,0 +1,79 @@
+name: Promote
+
+# Run by hand from the Actions tab. It opens a pull request in gitops-platform
+# that moves staging or prod to an image that is already built and signed.
+# Nothing changes in the cluster until that pull request is merged.
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Environment to promote to
+        type: choice
+        options:
+          - staging
+          - prod
+        required: true
+      tag:
+        description: Image tag to promote, for example sha-1a2b3c4
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  promote:
+    runs-on: ubuntu-latest
+    env:
+      ENVIRONMENT: ${{ inputs.environment }}
+      TAG: ${{ inputs.tag }}
+      GH_TOKEN: ${{ secrets.GITOPS_PAT }}
+    steps:
+      - name: Check the tag looks right
+        run: |
+          if ! [[ "$TAG" =~ ^sha-[0-9a-f]{7}$ ]]; then
+            echo "Tag must look like sha-1a2b3c4, got: $TAG"
+            exit 1
+          fi
+
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: "v3.1.6"
+
+      - name: Check both images are signed by the CI workflow on main
+        run: |
+          for image in demo-api demo-web; do
+            cosign verify "ghcr.io/dammytj/${image}:${TAG}" \
+              --certificate-identity "https://github.com/${GITHUB_REPOSITORY}/.github/workflows/ci.yml@refs/heads/main" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com
+          done
+
+      - uses: actions/checkout@v4
+        with:
+          repository: DAMMYTJ/gitops-platform
+          token: ${{ secrets.GITOPS_PAT }}
+
+      - name: Change the image tags in the values file
+        run: |
+          yq -i '
+            .web.image = "ghcr.io/dammytj/demo-web:" + strenv(TAG) |
+            .api.image = "ghcr.io/dammytj/demo-api:" + strenv(TAG) |
+            .api.version = strenv(TAG)
+          ' "apps/demo-app/values-${ENVIRONMENT}.yaml"
+          git diff
+
+      - name: Open the pull request
+        run: |
+          branch="promote/${ENVIRONMENT}-${TAG}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git commit -am "demo-app ${ENVIRONMENT}: use images ${TAG}"
+          git push origin "$branch"
+          gh pr create \
+            --repo DAMMYTJ/gitops-platform \
+            --base main \
+            --head "$branch" \
+            --title "demo-app ${ENVIRONMENT}: use images ${TAG}" \
+            --body "Moves ${ENVIRONMENT} to ${TAG}. Both images were checked with cosign before this pull request was opened. Merging it makes ArgoCD roll out the change."
