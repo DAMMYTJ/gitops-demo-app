@@ -126,7 +126,8 @@ What I ran to prove it:
 
 1. I pushed the workflows. All jobs went green, and `deploy-dev` verified both signatures and committed `demo-app dev: use images sha-abbfe77` to `gitops-platform`. That commit only touched `values-dev.yaml`.
 2. ArgoCD synced dev. The `api` and `web` pods in the `dev` namespace now run `ghcr.io/dammytj/demo-api:sha-abbfe77` and `ghcr.io/dammytj/demo-web:sha-abbfe77`, and the site returns 200 from nginx 1.31.7. Dev used to run the local `1.0.0` images, so this is the first time it runs images from GHCR.
-3. I ran `promote` for staging. It opened PR #1 in `gitops-platform` and waited for me. After I merged it, ArgoCD rolled staging out. The canary replaced the old api pod and `demo-app-staging` ended up Synced and Healthy. Prod was not touched.
+3. I ran `promote` for staging. It opened PR #1 in `gitops-platform` and waited for me. After I merged it, ArgoCD rolled staging out. The canary replaced the old api pod and `demo-app-staging` ended up Synced and Healthy. Prod was not touched at that point.
+4. Later I promoted prod the same way: `promote` with `environment` prod and the tag `sha-cf5b376`, PR #2 in `gitops-platform` (it only changed the web image, the api image and the api version in `values-prod.yaml`, and left the replicas alone), then I merged it. The canary moved the 4 api pods over in about 1.5 minutes, and prod ended Synced and Healthy. Before this prod ran local images (`demo-api:1.1.0`). Now dev, staging and prod all run the same signed GHCR image.
 
 ## Phase 8: the cluster refuses unsigned images
 
@@ -154,7 +155,7 @@ Screenshots are in `docs/evidence/`:
 - `phase-4/`: the run page with all jobs green and the two SBOM files listed as artifacts
 - `phase-5/`: `cosign verify` passing for api and web, failing for an unsigned image, and failing for the wrong identity
 - `phase-6/`: Conftest passing on my real Dockerfiles and failing on the deliberately bad one
-- `phase-7/`: the green run with `deploy-dev`, the bot commit in `gitops-platform`, dev pods running the GHCR images, the staging PR waiting for me to merge, and staging healthy after the merge
+- `phase-7/`: the green run with `deploy-dev`, the bot commit in `gitops-platform`, dev pods running the GHCR images, the staging PR waiting for me to merge, staging healthy after the merge, the prod PR diff, and prod rolled out healthy
 - `phase-8/`: all apps Synced and Healthy, the signed web pod running, and an unsigned image denied by Kyverno
 
 ## Known limits (being honest)
@@ -163,14 +164,13 @@ Screenshots are in `docs/evidence/`:
 - `ignore-unfixed` means a vulnerability with no fix yet won't block the build. I'm fine with that for now, but it is a choice.
 - It only scans at build time. A new CVE found next week in an image I already pushed won't be caught until the next run.
 - Only the packages I list (and `opentelemetry-api`) are pinned. The rest of what pip installs can still change between runs. The proper fix is a fully locked requirements file, for example made with `pip-compile`.
-- Signatures are checked in CI (`deploy-dev` and `promote`) and by the Kyverno policy in the cluster. The policy only covers `ghcr.io/dammytj/*`. Prod still runs its old local images, so prod isn't covered until I promote it.
+- Signatures are checked in CI (`deploy-dev` and `promote`) and by the Kyverno policy in the cluster. The policy only covers `ghcr.io/dammytj/*`, which now includes everything the app runs in all three environments (MySQL is a separate image and isn't covered).
 - The Kyverno check runs when a pod is created, using the tag. I turned off digest rewriting (it broke ArgoCD sync), so a tag could in theory be moved between the check and the image pull. My tags are `sha-<commit>` and are never reused, but CI writing digests into the values files would close the gap properly.
 - The policy has `failurePolicy: Ignore`. If Kyverno can't reach GHCR or Rekor, pods are let through instead of blocked. I chose that so a Kyverno or network problem can't stop the whole cluster, but it means the check can fail open.
 - Cosign v3 signs with the new bundle format. Kyverno handled it, but I only tested a pass and a fail on my own images, not edge cases like an expired certificate or an unreachable Rekor.
 - The signature check in `deploy-dev` and `promote` looks up the image by tag, not by digest. In theory the tag could be moved between the check and the deploy. Using the digest would close that gap.
 - `GITOPS_PAT` is a personal token that expires after 90 days and has to be renewed by hand. A GitHub App would be cleaner because it has short-lived tokens and isn't tied to my account.
-- I have run `promote` for staging only. Prod uses the same workflow with a different input, but I haven't promoted prod yet.
-- Dev and staging now run images from GHCR. Prod still uses its old settings until I promote it.
+- Dev, staging and prod all run images from GHCR now. The old local `demo-api:1.1.0` image that prod used is gone from the values files.
 - My `cosign verify` check allows any branch of `ci.yml` (`@.*`). `publish` only runs on `main`, but a stricter check would ask for `@refs/heads/main`.
 - Images I published before this change (like `sha-499407b`) are not signed.
 - The policy checks only cover Dockerfiles. Rules for the Helm values and Kubernetes manifests belong in `gitops-platform` and are not written yet.
@@ -182,5 +182,4 @@ Screenshots are in `docs/evidence/`:
 
 ## Not done yet
 
-- Promote prod through the same PR workflow
 - Lock the Python dependencies with a lockfile
